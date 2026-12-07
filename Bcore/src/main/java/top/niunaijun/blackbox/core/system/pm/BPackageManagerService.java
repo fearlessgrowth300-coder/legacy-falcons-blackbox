@@ -74,6 +74,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         IntentFilter filter = new IntentFilter();
         filter.addAction("android.intent.action.PACKAGE_ADDED");
         filter.addAction("android.intent.action.PACKAGE_REMOVED");
+        filter.addAction("android.intent.action.PACKAGE_REPLACED");
         filter.addDataScheme("package");
         BlackBoxCore.getContext()
                 .registerReceiver(mPackageChangedHandler, filter);
@@ -84,7 +85,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
             if (!TextUtils.isEmpty(action)) {
-                if ("android.intent.action.PACKAGE_ADDED".equals(action) || "android.intent.action.PACKAGE_REMOVED".equals(action)) {
+                if ("android.intent.action.PACKAGE_ADDED".equals(action)
+                        || "android.intent.action.PACKAGE_REMOVED".equals(action)
+                        || "android.intent.action.PACKAGE_REPLACED".equals(action)) {
                     mSettings.scanPackage();
                 }
             }

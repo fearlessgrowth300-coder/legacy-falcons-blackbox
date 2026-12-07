@@ -370,6 +370,34 @@ public class PackageManagerCompat {
             return null;
         }
         String sourceDir = p.baseCodePath;
+        // A FLAG_SYSTEM clone references the host app's /data/app APK directly (it is
+        // not copied into BlackBox). When the host app self-updates, Android moves it
+        // to a new randomized install dir and deletes the old one. If BlackBox was not
+        // running to catch the PACKAGE_ADDED/REMOVED broadcast, baseCodePath now points
+        // at deleted files, the guest classloader loads zero dex, and the app crashes
+        // with ClassNotFound on its launch activity (fast and repeatedly for Play Store,
+        // which auto-updates). Re-resolve the current host paths when the base APK is gone.
+        if (p.installOption != null && p.installOption.isFlag(InstallOption.FLAG_SYSTEM)
+                && (sourceDir == null || !FileUtils.isExist(sourceDir))) {
+            try {
+                ApplicationInfo hostAi = BlackBoxCore.getPackageManager()
+                        .getApplicationInfo(p.packageName, 0);
+                if (hostAi != null && hostAi.sourceDir != null && FileUtils.isExist(hostAi.sourceDir)) {
+                    Slog.w(TAG, "re-resolving stale host APK path for " + p.packageName
+                            + ": " + sourceDir + " -> " + hostAi.sourceDir);
+                    p.baseCodePath = hostAi.sourceDir;
+                    sourceDir = hostAi.sourceDir;
+                    if (p.applicationInfo != null) {
+                        p.applicationInfo.sourceDir = hostAi.sourceDir;
+                        p.applicationInfo.publicSourceDir = hostAi.publicSourceDir;
+                        p.applicationInfo.splitSourceDirs = hostAi.splitSourceDirs;
+                        p.applicationInfo.splitPublicSourceDirs = hostAi.splitPublicSourceDirs;
+                    }
+                }
+            } catch (Exception e) {
+                Slog.w(TAG, "could not re-resolve host APK path for " + p.packageName + ": " + e.getMessage());
+            }
+        }
         if (p.applicationInfo == null) {
             p.applicationInfo = BlackBoxCore.getPackageManager()
                     .getPackageArchiveInfo(sourceDir, 0).applicationInfo;
