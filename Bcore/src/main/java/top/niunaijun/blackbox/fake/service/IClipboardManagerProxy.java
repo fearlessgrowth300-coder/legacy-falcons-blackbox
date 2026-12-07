@@ -10,6 +10,7 @@ import java.lang.reflect.Method;
 
 import black.android.content.BRClipboardManager;
 import black.android.os.BRServiceManager;
+import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.CloneClipboardStore;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
@@ -24,10 +25,14 @@ import top.niunaijun.blackbox.fake.hook.ProxyMethod;
  */
 public final class IClipboardManagerProxy extends BinderInvocationStub {
     private final Object mService;
+    /** The real clipboard service, captured before this proxy replaces it, so the hooks can mirror
+     *  a clone's copy to the phone clipboard as the host package. */
+    private static Object sRealService;
 
     public IClipboardManagerProxy() {
         super(realBinder());
         mService = BinderInvocationStub.asInterface("android.content.IClipboard", realBinder());
+        sRealService = mService;
     }
 
     private static IBinder realBinder() {
@@ -76,8 +81,25 @@ public final class IClipboardManagerProxy extends BinderInvocationStub {
     public static class SetPrimaryClip extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) {
-            CloneClipboardStore.set(userId(), packageName(), args != null && args.length > 0
-                    && args[0] instanceof ClipData ? (ClipData) args[0] : null);
+            ClipData clip = args != null && args.length > 0 && args[0] instanceof ClipData
+                    ? (ClipData) args[0] : null;
+            CloneClipboardStore.set(userId(), packageName(), clip);
+            // Also put it on the real phone clipboard so a link copied in the clone (e.g. Instagram
+            // "copy link") can be pasted outside the clone. The guest package is rejected by the
+            // service (uid mismatch), so present the host package and user 0 by reusing the clone's
+            // own call shape — robust across the per-version setPrimaryClip signatures.
+            if (clip != null && sRealService != null && args != null) {
+                try {
+                    Object[] hostArgs = args.clone();
+                    for (int i = 1; i < hostArgs.length; i++) {
+                        if (hostArgs[i] instanceof String) { hostArgs[i] = BlackBoxCore.getHostPkg(); break; }
+                    }
+                    for (int i = hostArgs.length - 1; i >= 0; i--) {
+                        if (hostArgs[i] instanceof Integer) { hostArgs[i] = 0; break; }
+                    }
+                    method.invoke(sRealService, hostArgs);
+                } catch (Throwable ignored) {}
+            }
             return null;
         }
     }
