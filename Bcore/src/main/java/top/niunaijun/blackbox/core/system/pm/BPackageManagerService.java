@@ -74,6 +74,7 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         IntentFilter filter = new IntentFilter();
         filter.addAction("android.intent.action.PACKAGE_ADDED");
         filter.addAction("android.intent.action.PACKAGE_REMOVED");
+        filter.addAction("android.intent.action.PACKAGE_REPLACED");
         filter.addDataScheme("package");
         BlackBoxCore.getContext()
                 .registerReceiver(mPackageChangedHandler, filter);
@@ -84,7 +85,9 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
         public void onReceive(Context context, Intent intent) {
             String action = intent.getAction();
             if (!TextUtils.isEmpty(action)) {
-                if ("android.intent.action.PACKAGE_ADDED".equals(action) || "android.intent.action.PACKAGE_REMOVED".equals(action)) {
+                if ("android.intent.action.PACKAGE_ADDED".equals(action)
+                        || "android.intent.action.PACKAGE_REMOVED".equals(action)
+                        || "android.intent.action.PACKAGE_REPLACED".equals(action)) {
                     mSettings.scanPackage();
                 }
             }
@@ -658,11 +661,38 @@ public class BPackageManagerService extends IBPackageManagerService.Stub impleme
 
     @Override
     public void deleteUser(int userId) throws RemoteException {
+        String[] names;
         synchronized (mPackages) {
+            names = new String[mPackages.size()];
+            int index = 0;
             for (BPackageSettings ps : mPackages.values()) {
-                uninstallPackageAsUser(ps.pkg.packageName, userId);
+                names[index++] = ps.pkg == null ? null : ps.pkg.packageName;
             }
         }
+        for (String name : names) {
+            if (name != null) uninstallPackageAsUser(name, userId);
+        }
+    }
+
+    public void logOrphanedPackageData() {
+        Thread thread = new Thread(() -> {
+            try {
+                mSettings.logOrphanedData();
+            } catch (Throwable error) {
+                Slog.w(TAG, "orphan scan failed: " + error.getClass().getSimpleName());
+            }
+        }, "BlackBox-OrphanScan");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    public boolean hasInstalledPackage(int userId) {
+        synchronized (mPackages) {
+            for (BPackageSettings ps : mPackages.values()) {
+                if (ps.userState.containsKey(userId) && ps.getInstalled(userId)) return true;
+            }
+        }
+        return false;
     }
 
     @Override

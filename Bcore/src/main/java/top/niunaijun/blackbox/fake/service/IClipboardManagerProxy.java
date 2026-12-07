@@ -2,38 +2,71 @@ package top.niunaijun.blackbox.fake.service;
 
 import android.content.ClipData;
 import android.content.Context;
+import android.os.IBinder;
 import android.os.IInterface;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import black.android.content.BRClipboardManager;
 import black.android.os.BRServiceManager;
+import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.CloneClipboardStore;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
 import top.niunaijun.blackbox.fake.hook.ProxyMethod;
 
-/** Replaces Android's global clipboard with storage scoped to virtual user and guest package. */
+/**
+ * The clone clipboard never reaches ClipboardService. Android 16 dropped the
+ * static service field, so the proxy has to be the IClipboard object
+ * ServiceManager returns. A call that did reach the service was rejected
+ * because the guest package does not belong to this process uid.
+ */
 public final class IClipboardManagerProxy extends BinderInvocationStub {
+    private final Object mService;
+    /** The real clipboard service, captured before this proxy replaces it, so the hooks can mirror
+     *  a clone's copy to the phone clipboard as the host package. */
+    private static Object sRealService;
+
     public IClipboardManagerProxy() {
-        super(BRServiceManager.get().getService(Context.CLIPBOARD_SERVICE));
+        super(realBinder());
+        mService = BinderInvocationStub.asInterface("android.content.IClipboard", realBinder());
+        sRealService = mService;
+    }
+
+    private static IBinder realBinder() {
+        return BRServiceManager.get().getService(Context.CLIPBOARD_SERVICE);
     }
 
     @Override
     protected Object getWho() {
-        return BRClipboardManager.get().getService();
+        return mService;
     }
 
     @Override
     protected void inject(Object baseInvocation, Object proxyInvocation) {
-        BRClipboardManager.get()._set_sService((IInterface) proxyInvocation);
         replaceSystemService(Context.CLIPBOARD_SERVICE);
+        try {
+            BRClipboardManager.get()._set_sService((IInterface) proxyInvocation);
+        } catch (Throwable ignored) {
+        }
+        rebindStaticService(proxyInvocation);
     }
 
     @Override
     public boolean isBadEnv() {
-        return BRClipboardManager.get().sService() != getProxyInvocation();
+        IBinder current = BRServiceManager.get().getService(Context.CLIPBOARD_SERVICE);
+        return current != this;
+    }
+
+    private static void rebindStaticService(Object proxy) {
+        try {
+            Field field = Class.forName("android.content.ClipboardManager").getDeclaredField("sService");
+            field.setAccessible(true);
+            field.set(null, proxy);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static int userId() {
@@ -48,8 +81,25 @@ public final class IClipboardManagerProxy extends BinderInvocationStub {
     public static class SetPrimaryClip extends MethodHook {
         @Override
         protected Object hook(Object who, Method method, Object[] args) {
-            CloneClipboardStore.set(userId(), packageName(), args != null && args.length > 0
-                    && args[0] instanceof ClipData ? (ClipData) args[0] : null);
+            ClipData clip = args != null && args.length > 0 && args[0] instanceof ClipData
+                    ? (ClipData) args[0] : null;
+            CloneClipboardStore.set(userId(), packageName(), clip);
+            // Also put it on the real phone clipboard so a link copied in the clone (e.g. Instagram
+            // "copy link") can be pasted outside the clone. The guest package is rejected by the
+            // service (uid mismatch), so present the host package and user 0 by reusing the clone's
+            // own call shape — robust across the per-version setPrimaryClip signatures.
+            if (clip != null && sRealService != null && args != null) {
+                try {
+                    Object[] hostArgs = args.clone();
+                    for (int i = 1; i < hostArgs.length; i++) {
+                        if (hostArgs[i] instanceof String) { hostArgs[i] = BlackBoxCore.getHostPkg(); break; }
+                    }
+                    for (int i = hostArgs.length - 1; i >= 0; i--) {
+                        if (hostArgs[i] instanceof Integer) { hostArgs[i] = 0; break; }
+                    }
+                    method.invoke(sRealService, hostArgs);
+                } catch (Throwable ignored) {}
+            }
             return null;
         }
     }
@@ -119,4 +169,20 @@ public final class IClipboardManagerProxy extends BinderInvocationStub {
 
     @ProxyMethod("removePrimaryClipChangedListener")
     public static class RemovePrimaryClipChangedListener extends AddPrimaryClipChangedListener {}
+
+    @ProxyMethod("areClipboardAccessNotificationsEnabledForUser")
+    public static class AreClipboardAccessNotificationsEnabledForUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            return false;
+        }
+    }
+
+    @ProxyMethod("setClipboardAccessNotificationsEnabledForUser")
+    public static class SetClipboardAccessNotificationsEnabledForUser extends MethodHook {
+        @Override
+        protected Object hook(Object who, Method method, Object[] args) {
+            return null;
+        }
+    }
 }
