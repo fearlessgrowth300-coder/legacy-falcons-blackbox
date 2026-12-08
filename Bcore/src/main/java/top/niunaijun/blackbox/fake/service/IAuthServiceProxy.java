@@ -71,9 +71,38 @@ public final class IAuthServiceProxy extends BinderInvocationStub {
         if (real != null && guestPkg != null) {
             for (int i = 0; i < real.length; i++) {
                 if (guestPkg.equals(real[i])) real[i] = BlackBoxCore.getHostPkg();
+                else stripAdvancedPromptOptions(real[i]);
             }
         }
         return method.invoke(sRealService, real);
+    }
+
+    /**
+     * GMS's prompt sets advanced dialog options (custom logo / content-view "more options" button)
+     * that the real AuthService gates behind SET_BIOMETRIC_DIALOG_ADVANCED — a privileged permission
+     * a clone's uid cannot hold, so the forwarded authenticate() is rejected. Clear those cosmetic
+     * fields on the PromptInfo so the call only needs the ordinary biometric permission; the genuine
+     * owner prompt still runs, just without GMS's custom logo.
+     */
+    private static void stripAdvancedPromptOptions(Object arg) {
+        if (arg == null || !"android.hardware.biometrics.PromptInfo".equals(arg.getClass().getName())) {
+            return;
+        }
+        setFieldQuietly(arg, "mLogoRes", 0);
+        setFieldQuietly(arg, "mLogoBitmap", null);
+        setFieldQuietly(arg, "mLogoDescription", null);
+        setFieldQuietly(arg, "mContentView", null);
+        setFieldQuietly(arg, "mIsContentViewMoreOptionsButtonUsed", false);
+    }
+
+    private static void setFieldQuietly(Object target, String field, Object value) {
+        try {
+            java.lang.reflect.Field f = target.getClass().getDeclaredField(field);
+            f.setAccessible(true);
+            f.set(target, value);
+        } catch (Throwable ignored) {
+            // field absent on this Android version — nothing to strip
+        }
     }
 
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
