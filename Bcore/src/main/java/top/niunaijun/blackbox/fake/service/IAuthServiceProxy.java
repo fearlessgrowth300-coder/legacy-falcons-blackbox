@@ -3,13 +3,25 @@ package top.niunaijun.blackbox.fake.service;
 import android.os.IBinder;
 import java.lang.reflect.Method;
 import black.android.os.BRServiceManager;
+import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
+import top.niunaijun.blackbox.core.GmsCore;
 import top.niunaijun.blackbox.fake.hook.BinderInvocationStub;
 import top.niunaijun.blackbox.utils.Slog;
 
 /**
  * Isolated profiles do not own the host's biometric enrollment or credential
- * vault. Report unsupported authentication, never success or the host identity.
+ * vault, so by default we report unsupported authentication (never a forged
+ * success).
+ *
+ * Google's add-account flow (GmsBiometricPrompt in PreAddAccountActivity) runs a
+ * "confirm it's you" challenge unconditionally and treats "no hardware" as a
+ * failed challenge, so a cloned Play Store/GMS sign-in can never complete while
+ * we stub it. For Google apps only we therefore forward the call to the REAL auth
+ * service as the host package: the phone's own fingerprint/PIN prompt appears and
+ * the device owner authenticates for real. That is genuine verification, not a
+ * fabricated onAuthenticationSucceeded. Every other clone keeps the "no hardware"
+ * stub (which lets lockless-style flows skip their credential step).
  */
 public final class IAuthServiceProxy extends BinderInvocationStub {
     private static final String SERVICE = "auth";
@@ -19,7 +31,14 @@ public final class IAuthServiceProxy extends BinderInvocationStub {
     // skip its device-credential step, the same as any other lockless device.
     private static final int NO_HARDWARE = 12;
 
-    public IAuthServiceProxy() { super(BRServiceManager.get().getService(SERVICE)); }
+    /** The real auth service, captured before this proxy replaces it, so Google apps can run a
+     *  genuine owner-authentication prompt as the host package. */
+    private static Object sRealService;
+
+    public IAuthServiceProxy() {
+        super(BRServiceManager.get().getService(SERVICE));
+        sRealService = getWho();
+    }
 
     @Override protected Object getWho() {
         IBinder binder = BRServiceManager.get().getService(SERVICE);
@@ -36,9 +55,49 @@ public final class IAuthServiceProxy extends BinderInvocationStub {
     @Override protected void inject(Object base, Object proxy) { replaceSystemService(SERVICE); }
     @Override public boolean isBadEnv() { return false; }
 
+    private static boolean isGoogleCaller() {
+        return GmsCore.isGoogleAppOrService(BActivityThread.getAppPackageName());
+    }
+
+    /**
+     * Run the call against the real auth service as the host package (the process uid owns it, so
+     * the real service accepts it and shows the owner's genuine prompt). The guest receiver binder
+     * is passed through unchanged, so a genuine result flows straight back to the caller.
+     */
+    private Object forwardToReal(Method method, Object[] args) throws Throwable {
+        if (sRealService == null) throw new IllegalStateException("real auth service unavailable");
+        String guestPkg = BActivityThread.getAppPackageName();
+        Object[] real = args == null ? null : args.clone();
+        if (real != null && guestPkg != null) {
+            for (int i = 0; i < real.length; i++) {
+                if (guestPkg.equals(real[i])) real[i] = BlackBoxCore.getHostPkg();
+            }
+        }
+        return method.invoke(sRealService, real);
+    }
+
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         if (BActivityThread.getAppConfig() == null) return super.invoke(proxy, method, args);
-        switch (method.getName()) {
+        String name = method.getName();
+        // Google sign-in: let the genuine device prompt run so the owner really authenticates.
+        if (isGoogleCaller()) {
+            switch (name) {
+                case "canAuthenticate":
+                case "hasEnrolledBiometrics":
+                case "authenticate":
+                case "cancelAuthentication":
+                    try {
+                        return forwardToReal(method, args);
+                    } catch (Throwable t) {
+                        Slog.w("IAuthServiceProxy", "real biometric forward failed: " + t.getMessage());
+                        // fall through to the stub below
+                    }
+                    break;
+                default:
+                    return super.invoke(proxy, method, args);
+            }
+        }
+        switch (name) {
             case "canAuthenticate":
                 return NO_HARDWARE;
             case "hasEnrolledBiometrics":
