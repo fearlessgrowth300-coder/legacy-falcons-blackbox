@@ -89,7 +89,10 @@ public final class IAuthServiceProxy extends BinderInvocationStub {
                     try {
                         return forwardToReal(method, args);
                     } catch (Throwable t) {
-                        Slog.w("IAuthServiceProxy", "real biometric forward failed: " + t.getMessage());
+                        Throwable cause = (t instanceof java.lang.reflect.InvocationTargetException
+                                && t.getCause() != null) ? t.getCause() : t;
+                        Slog.w("IAuthServiceProxy", "real biometric forward failed on " + name + ": "
+                                + cause.getClass().getName() + ": " + cause.getMessage(), cause);
                         // fall through to the stub below
                     }
                     break;
