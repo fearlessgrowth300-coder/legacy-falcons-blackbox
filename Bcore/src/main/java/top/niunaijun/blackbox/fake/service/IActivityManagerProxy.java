@@ -30,12 +30,15 @@ import black.android.app.BRLoadedApkReceiverDispatcher;
 import black.android.app.BRLoadedApkReceiverDispatcherInnerReceiver;
 import black.android.app.BRLoadedApkServiceDispatcher;
 import black.android.app.BRLoadedApkServiceDispatcherInnerConnection;
+import black.android.app.BRNotificationO;
+import black.android.app.NotificationOContext;
 import black.android.content.BRContentProviderNative;
 import black.android.content.pm.BRUserInfo;
 import black.android.util.BRSingleton;
 import top.niunaijun.blackbox.BlackBoxCore;
 import top.niunaijun.blackbox.app.BActivityThread;
 import top.niunaijun.blackbox.core.env.AppSystemEnv;
+import top.niunaijun.blackbox.core.system.notification.NotificationNamespace;
 import top.niunaijun.blackbox.entity.AppConfig;
 import top.niunaijun.blackbox.entity.am.RunningAppProcessInfo;
 import top.niunaijun.blackbox.entity.am.RunningServiceInfo;
@@ -43,6 +46,7 @@ import top.niunaijun.blackbox.fake.delegate.ContentProviderDelegate;
 import top.niunaijun.blackbox.fake.delegate.InnerReceiverDelegate;
 import top.niunaijun.blackbox.fake.delegate.ServiceConnectionDelegate;
 import top.niunaijun.blackbox.fake.frameworks.BActivityManager;
+import top.niunaijun.blackbox.fake.frameworks.BNotificationManager;
 import top.niunaijun.blackbox.fake.frameworks.BPackageManager;
 import top.niunaijun.blackbox.fake.hook.ClassInvocationStub;
 import top.niunaijun.blackbox.fake.hook.MethodHook;
@@ -965,6 +969,7 @@ public class IActivityManagerProxy extends ClassInvocationStub {
             if (args == null) return null;
             try {
                 remapForegroundToHostService(args);
+                remapForegroundNotification(args);
                 // The type argument exists from API 29, but specialUse and the strict check
                 // arrive at API 34. Older platforms keep the guest's own type.
                 if (android.os.Build.VERSION.SDK_INT >= 34
@@ -989,6 +994,36 @@ public class IActivityManagerProxy extends ClassInvocationStub {
                 } catch (Throwable ignored) {
                 }
                 return null;
+            }
+        }
+
+        /**
+         * Guest channels exist on the host under a per-clone id. Without the same rename here Android
+         * finds no channel, reports "Bad notification for startForeground" and kills the guest.
+         */
+        private static void remapForegroundNotification(Object[] args) {
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return;
+            for (int i = 0; i < args.length; i++) {
+                if (!(args[i] instanceof android.app.Notification)) continue;
+                // The guest keeps and re-posts its own object, so rename a copy.
+                android.app.Notification copy = ((android.app.Notification) args[i]).clone();
+                NotificationNamespace scope = new NotificationNamespace(
+                        BActivityThread.getAppPackageName(), BActivityThread.getUserId());
+                String channel = copy.getChannelId();
+                boolean exists = false;
+                try {
+                    exists = channel != null
+                            && BNotificationManager.get().getNotificationChannel(channel) != null;
+                } catch (Throwable error) {
+                    Slog.w(TAG, "Foreground channel lookup failed: " + error.getClass().getSimpleName());
+                }
+                NotificationOContext fields = BRNotificationO.get(copy);
+                // NotificationChannelManager always registers a channel named after the host package.
+                fields._set_mChannelId(exists ? scope.hostChannel(channel) : BlackBoxCore.getHostPkg());
+                if (copy.getGroup() != null) fields._set_mGroupKey(scope.hostGroup(copy.getGroup()));
+                Slog.d(TAG, "Foreground notification channel mapped, guest channel exists=" + exists);
+                args[i] = copy;
+                return;
             }
         }
 
