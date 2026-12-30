@@ -564,7 +564,8 @@ class MainActivity : LoadingActivity() {
             "Open user",
             "Rename user",
             "Isolation mode",
-            "Profile separation status"
+            "Profile separation status",
+            "Phone photos and videos"
         )
         if (!top.niunaijun.blackbox.core.KeystoreIsolation.isEnabled(userId)) {
             actions.add("Protect encrypted logins")
@@ -580,6 +581,7 @@ class MainActivity : LoadingActivity() {
                     "Profile separation status" -> startActivity(
                         Intent(this, top.niunaijun.blackboxa.profile.ProfileStatusActivity::class.java)
                     )
+                    "Phone photos and videos" -> showPhoneMediaDialog(userId, name)
                     "Protect encrypted logins" -> showKeystoreUpgradeDialog(userId, name)
                     "Delete user" -> showDeleteUserDialog(userId, name)
                 }
@@ -622,6 +624,61 @@ class MainActivity : LoadingActivity() {
             .setNegativeButton("Cancel", null)
             .show()
     }
+
+    private fun showPhoneMediaDialog(userId: Int, name: String) {
+        lifecycleScope.launch {
+            val shared = withContext(Dispatchers.IO) { profilePolicy(userId).shareHostMedia }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("$name: phone photos and videos")
+                .setMessage(
+                    "Now: ${if (shared) "shared" else "private"}.\n\n" +
+                        "Shared lets every app in this user see the photos and videos on your phone, " +
+                        "so you can post them. Private shows an empty gallery. Users that share " +
+                        "all see the same gallery.\n\n" +
+                        "Changing this closes the apps running in this user."
+                )
+                .setPositiveButton(if (shared) "Make private" else "Share") { _, _ ->
+                    setPhoneMediaShared(userId, name, !shared)
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun setPhoneMediaShared(userId: Int, name: String, share: Boolean) {
+        showLoading()
+        lifecycleScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val current = profilePolicy(userId)
+                    val saved = top.niunaijun.blackbox.core.ProfilePolicy.store(
+                        profilePolicyFile(userId),
+                        top.niunaijun.blackbox.core.ProfilePolicy(
+                            share, current.shareHostGoogleProviders,
+                            current.requireProxy, current.sensorIsolation
+                        )
+                    )
+                    // Path rules are installed when a guest process starts, so running apps must restart.
+                    if (saved) BlackBoxCore.get().getInstalledApplications(0, userId).orEmpty()
+                        .forEach { BlackBoxCore.get().stopPackage(it.packageName, userId) }
+                    saved
+                }.getOrDefault(false)
+            }
+            hideLoading()
+            toast(
+                if (!ok) "Could not change the photo setting for $name"
+                else if (share) "$name can now see your phone gallery"
+                else "$name gallery is private"
+            )
+        }
+    }
+
+    private fun profilePolicyFile(userId: Int) = top.niunaijun.blackbox.core.ProfilePolicy.fileFor(
+        top.niunaijun.blackbox.core.env.BEnvironment.getUserDir(userId)
+    )
+
+    private fun profilePolicy(userId: Int) =
+        top.niunaijun.blackbox.core.ProfilePolicy.load(profilePolicyFile(userId))
 
     private fun showKeystoreUpgradeDialog(userId: Int, name: String) {
         AlertDialog.Builder(this)
